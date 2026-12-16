@@ -47,6 +47,7 @@ function applyChrome() {
 let route = { name: "home", params: {} };
 const session = {}; // transient quiz/study state
 function go(name, params = {}) {
+  if (window.__wmAudio) { window.__wmAudio.pause(); window.__wmAudio = null; }
   route = { name, params };
   render();
   window.scrollTo(0, 0);
@@ -82,6 +83,18 @@ function profileChip() {
 const screen = (...kids) => h("div", { class: "app" }, ...kids);
 
 // ---- HOME (= DAY hub) ------------------------------------------------------
+const SECTIONS = [
+  { from: 1, to: 4, en: "People", ko: "사람" },
+  { from: 5, to: 14, en: "Daily Life", ko: "일상생활" },
+  { from: 15, to: 24, en: "Leisure & Health", ko: "여가와 건강" },
+  { from: 25, to: 31, en: "Nature", ko: "자연" },
+  { from: 32, to: 36, en: "Science & Education", ko: "과학과 교육" },
+  { from: 37, to: 40, en: "Society & Culture", ko: "사회와 문화" },
+];
+const TOPIC_KO = ["성격", "외모 묘사", "감정", "직업", "옷", "음식", "요리", "집", "교통", "사무실",
+  "길거리", "집안일·도구", "마트", "사물 묘사", "감각", "건강·질병", "여행", "취미", "스포츠", "쇼핑",
+  "식당", "해변", "특별한 날", "야외 활동", "자연", "날씨", "농사", "식물", "동물", "새·곤충",
+  "환경", "과학·기술", "우주", "에너지", "교육", "학교", "사회·경제", "정치·법", "역사·종교", "세계"];
 SCREENS.home = () => {
   const st = store.streak();
   const stats = store.overallStats();
@@ -95,16 +108,28 @@ SCREENS.home = () => {
     h("button", { class: "qbtn", onclick: () => { const d = 1 + Math.floor(Math.random() * store.DAYS.length); startStudy(store.wordsForDay(d), `🎲 DAY ${d}`); } }, "🎲 랜덤")
   );
 
-  const grid = h("div", { class: "day-grid" });
-  for (const day of store.DAYS) {
-    const pct = Math.round(store.dayMastery(day).ratio * 100);
-    grid.append(
-      h("button", { class: "day-cell" + (pct === 100 ? " done" : ""), onclick: () => go("dayHub", { day }) },
-        h("span", { class: "ring", style: { "--p": pct } }),
-        h("span", { class: "lbl" }, "DAY"),
-        h("span", { class: "num" }, day))
-    );
-  }
+  const sections = SECTIONS.map((sec, si) => {
+    const days = store.DAYS.filter((d) => d >= sec.from && d <= sec.to);
+    const doneDays = days.filter((d) => store.dayMastery(d).ratio === 1).length;
+    const grid = h("div", { class: "day-tiles" });
+    for (const day of days) {
+      const pct = Math.round(store.dayMastery(day).ratio * 100);
+      grid.append(
+        h("button", { class: "day-tile" + (pct === 100 ? " done" : pct > 0 ? " started" : ""), onclick: () => go("dayHub", { day }) },
+          h("span", { class: "dnum" }, String(day).padStart(2, "0")),
+          h("span", { class: "dtxt" },
+            h("b", {}, store.dayTopic(day)),
+            h("small", {}, pct === 100 ? "✓ 마스터" : pct > 0 ? `${pct}%` : TOPIC_KO[day - 1])),
+          h("span", { class: "dbar" }, h("span", { style: { width: `${pct}%` } })))
+      );
+    }
+    return h("section", { class: "day-section" },
+      h("div", { class: "sec-head" },
+        h("span", { class: "sec-no" }, `SECTION ${si + 1}`),
+        h("span", { class: "sec-name" }, `${sec.en} · ${sec.ko}`),
+        h("span", { class: "sec-count" }, `${doneDays}/${days.length}`)),
+      grid);
+  });
 
   return screen(
     topbar(store.META.title, {
@@ -115,8 +140,7 @@ SCREENS.home = () => {
         h("div", { class: "big" }, st.count > 0 ? `🔥 ${st.count}일 연속` : "오늘도 화이팅!"),
         h("div", { class: "sub" }, `마스터 ${stats.mastered} / ${stats.total} · 학습 ${stats.seen}단어`)),
       quick,
-      h("div", { class: "section-title" }, "DAY 선택 — 눌러서 학습/시험"),
-      grid)
+      ...sections)
   );
 };
 
@@ -135,10 +159,60 @@ function wordListPreview(words) {
 function officialAudio(day) {
   const dd = String(day).padStart(2, "0");
   const src = `https://file.etoos.com/enp/book/lte/B34906/${encodeURIComponent("표제어암기")}_day${dd}.mp3`;
-  return h("div", { class: "card stack" },
-    h("div", { class: "section-title", style: { margin: "0" } }, "🎧 교재 공식 음성 (단어+뜻)"),
-    h("audio", { controls: true, preload: "none", src, style: { width: "100%" } }),
-    h("div", { class: "muted", style: { fontSize: "0.8rem" } }, "이투스북 표제어 암기 MP3 · 인터넷 연결 필요"));
+  const audio = new Audio();
+  audio.preload = "none";
+  const fmt = (t) => (isFinite(t) ? `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}` : "0:00");
+  const playBtn = h("button", { class: "ap-play", "aria-label": "재생" }, "▶");
+  const fill = h("span", { class: "ap-fill" });
+  const bar = h("div", { class: "ap-bar" }, fill);
+  const time = h("div", { class: "ap-time" }, "0:00 / –:––");
+  const status = h("div", { class: "ap-status" }, "단어와 뜻을 읽어 줘요");
+  const rates = [1, 1.25, 1.5];
+  const rateChips = h("div", { class: "ap-rates" });
+  const setRate = (r) => {
+    audio.playbackRate = r; store.updateSettings({ audioRate: r });
+    [...rateChips.children].forEach((c) => c.classList.toggle("on", parseFloat(c.dataset.r) === r));
+  };
+  rates.forEach((r) => rateChips.append(h("button", { class: "ap-rate", "data-r": r, onclick: () => setRate(r) }, `${r}×`)));
+  const sync = () => {
+    fill.style.width = audio.duration ? `${(audio.currentTime / audio.duration) * 100}%` : "0%";
+    time.textContent = `${fmt(audio.currentTime)} / ${audio.duration ? fmt(audio.duration) : "–:––"}`;
+  };
+  audio.addEventListener("timeupdate", sync);
+  audio.addEventListener("loadedmetadata", sync);
+  audio.addEventListener("play", () => { playBtn.textContent = "❚❚"; playBtn.setAttribute("aria-label", "일시정지"); status.textContent = "재생 중"; });
+  audio.addEventListener("pause", () => { playBtn.textContent = "▶"; playBtn.setAttribute("aria-label", "재생"); status.textContent = "단어와 뜻을 읽어 줘요"; });
+  audio.addEventListener("waiting", () => (status.textContent = "불러오는 중…"));
+  audio.addEventListener("playing", () => (status.textContent = "재생 중"));
+  audio.addEventListener("ended", () => { audio.currentTime = 0; sync(); });
+  audio.addEventListener("error", () => { status.textContent = "인터넷 연결을 확인해 주세요"; playBtn.textContent = "▶"; });
+  playBtn.addEventListener("click", () => {
+    if (!audio.src) audio.src = src;
+    window.__wmAudio = audio;
+    audio.playbackRate = store.settings().audioRate || 1;
+    if (audio.paused) audio.play().catch(() => (status.textContent = "인터넷 연결을 확인해 주세요"));
+    else audio.pause();
+  });
+  bar.addEventListener("click", (e) => {
+    if (!audio.duration) return;
+    const r = bar.getBoundingClientRect();
+    audio.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * audio.duration;
+  });
+  const card = h("div", { class: "card audio-card" },
+    h("div", { class: "ap-top" },
+      playBtn,
+      h("div", { class: "ap-info" },
+        h("div", { class: "ap-title" }, "🎧 교재 공식 음성"),
+        status)),
+    bar,
+    h("div", { class: "ap-bottom" }, time, rateChips),
+    h("div", { class: "ap-note" }, "이투스북 표제어 암기 MP3 · 인터넷 연결 필요"));
+  setTimeout(() => setRateUI(), 0);
+  function setRateUI() {
+    const r = store.settings().audioRate || 1;
+    [...rateChips.children].forEach((c) => c.classList.toggle("on", parseFloat(c.dataset.r) === r));
+  }
+  return card;
 }
 SCREENS.dayHub = ({ day }) => {
   const m = store.dayMastery(day);
@@ -219,10 +293,10 @@ SCREENS.study = () => {
 
   return screen(
     topbar(s.title, { back: () => go("home"), actions: [h("span", { class: "qcount" }, `${s.i + 1} / ${s.words.length}`)] }),
-    h("main", { class: "screen" },
+    h("main", { class: "screen study-screen" },
       h("div", { class: "progress-line", style: { marginBottom: "8px" } }, h("span", { style: { width: `${((s.i + 1) / s.words.length) * 100}%` } })),
       h("div", { class: "flash-wrap" }, flash),
-      h("div", { class: "row", style: { marginTop: "18px" } },
+      h("div", { class: "row grade-row" },
         h("button", { class: "btn grow", onclick: () => advance(false) }, "✕ 헷갈려요"),
         h("button", { class: "btn primary grow", onclick: () => advance(true) }, "✓ 알아요")
       ),
@@ -294,7 +368,8 @@ SCREENS.quiz = () => {
   );
 
   const body = MODES[item.mode].kind === "input" ? spellBody(q, item) : choiceBody(q, item);
-  return screen(h("main", { class: "screen", style: { paddingTop: "8px" } }, head, body));
+  const kindCls = MODES[item.mode].kind === "input" ? "" : " quiz-screen";
+  return screen(h("main", { class: "screen" + kindCls, style: { paddingTop: "8px" } }, head, body));
 };
 
 function nextQuestion(q) {
@@ -304,7 +379,7 @@ function nextQuestion(q) {
 }
 
 function choiceBody(q, item) {
-  const wrap = h("div", { class: "stack" });
+  const wrap = h("div", { class: "stack quiz-body" });
   const promptCard = h("div", { class: "card prompt-card" },
     item.audio
       ? h("div", { class: "stack", style: { alignItems: "center" } },
@@ -463,7 +538,7 @@ SCREENS.settings = () => {
       h("div", { class: "card" },
         h("div", { class: "field" }, h("label", {}, "이 학습자 진도 초기화"),
           h("button", { class: "btn", onclick: () => { if (confirm("현재 학습자의 모든 진도를 지울까요?")) { store.resetProgress(); toast("초기화했어요"); go("home"); } } }, "초기화"))),
-      h("p", { class: "muted center", style: { fontSize: "0.8rem" } }, `${store.META.total}단어 · 오프라인 지원 · 2026 개정판`)
+      h("p", { class: "muted center", style: { fontSize: "0.8rem" } }, `${store.META.total}단어 · 오프라인 지원 · 2026 개정판 · v2`)
     )
   );
 };
