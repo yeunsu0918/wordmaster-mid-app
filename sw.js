@@ -1,5 +1,5 @@
 // sw.js — offline cache. Cache-first for app shell so it works with no network.
-const CACHE = "wmvoca-v1";
+const CACHE = "wmvoca-v2";
 const ASSETS = [
   "./",
   "./index.html",
@@ -11,6 +11,9 @@ const ASSETS = [
   "./js/quiz.js",
   "./js/tts.js",
   "./icons/icon.svg",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+  "./icons/apple-touch-icon.png",
 ];
 
 self.addEventListener("install", (e) => {
